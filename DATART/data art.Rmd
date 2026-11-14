@@ -1,0 +1,148 @@
+---
+title: "data art"
+author: "rocco gregori"
+date: "2026-11-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+
+```{r, fig.width=10, fig.height=10}
+library(tidyverse)
+
+
+dati <- read.csv("dataset.csv", skip = 1, na.strings = c("***", "****"))
+
+#prendo i mesi e tolgo i valori mancanti
+dati <- dati |>
+  select(Year, Jan:Dec) |>
+  pivot_longer(Jan:Dec, names_to = "mese", values_to = "temp") |>
+  filter(!is.na(temp))
+
+#calcolo la media per ogni anno
+anni <- dati |>
+  group_by(Year) |>
+  summarise(media = mean(temp))
+
+#posizioni dei cerchi
+anni <- anni |>
+  mutate(
+    decennio = Year - Year %% 10,
+    n = Year %% 10,
+    pos = (decennio - 1880) / 10,
+    colonna = pos %% 4,
+    riga = pos %/% 4,
+    x = colonna * 1.2 + 0.5,
+    y = -riga * 1.2 - 0.5,
+    raggio = 0.42 * (n + 1) / 10
+  )
+
+#calcolo la media per ogni decennio
+quadrati <- anni |>
+  group_by(decennio, colonna, riga) |>
+  summarise(media = mean(media), .groups = "drop")
+
+# creo i punti per disegnare i cerchi
+angoli <- seq(0, 2 * pi, length.out = 100)
+
+cerchi <- data.frame()
+
+#per ogni anno creo un cerchio
+for (i in 1:nrow(anni)) {
+
+  nuovo <- data.frame(
+    x = anni$x[i] + anni$raggio[i] * cos(angoli),
+    y = anni$y[i] + anni$raggio[i] * sin(angoli),
+    media = anni$media[i],
+    anno = anni$Year[i]
+  )
+
+  cerchi <- rbind(cerchi, nuovo)
+}
+
+#metto prima i cerchi grandi e poi quelli piccoli
+cerchi <- cerchi |>
+  mutate(anno = factor(anno, levels = rev(sort(unique(anno)))))
+
+
+
+
+
+
+
+ggplot() +
+
+  #quadrati di sfondo
+  geom_rect(
+    data = quadrati,
+    aes(
+      xmin = colonna * 1.2,
+      xmax = colonna * 1.2 + 1,
+      ymin = -riga * 1.2 - 1,
+      ymax = -riga * 1.2,
+      fill = media
+    )
+  ) +
+
+  #cerchi
+  geom_polygon(
+    data = cerchi,
+    aes(x = x, y = y, group = anno, fill = media),
+    colour = "grey20",
+    linewidth = 0.15
+  ) +
+
+  #scrivo gli anni dei decenni
+  geom_text(
+    data = quadrati,
+    aes(
+      x = colonna * 1.2 + 0.5,
+      y = -riga * 1.2 - 1.09,
+      label = decennio
+    ),
+    size = 3.2,
+    colour = "grey30"
+  ) +
+
+  #colori delle temperature
+  scale_fill_gradient2(
+    low = "#2B4C7E",
+    mid = "#EFE6D5",
+    high = "#B22222",
+    midpoint = 0,
+    limits = c(-1.3, 1.3),
+    name = "Temperature anomaly vs 1951-1980 (°C)"
+  ) +
+
+  coord_fixed() +
+
+  labs(
+    title = "Concentric Decades",
+    subtitle = "Each square is a decade, each ring a year"
+  ) +
+
+  guides(fill = guide_colourbar(title.position = "top", title.hjust = 0.5)) +
+
+  theme_void() +
+
+  theme(
+    plot.background = element_rect(fill = "white", colour = NA),
+    plot.title = element_text(size = 22, face = "bold", hjust = 0.5),
+    plot.subtitle = element_text(size = 12, colour = "grey30", hjust = 0.5,
+                                 margin = margin(t = 6, b = 15)),
+    plot.caption = element_text(size = 9, colour = "grey40"),
+    plot.margin = margin(25, 25, 20, 25),
+    legend.position = "bottom",
+    legend.key.width = unit(2.5, "cm"),
+    legend.title = element_text(size = 11)
+  )
+
+
+ggsave("data_art.png", width = 10, height = 10, bg = "white")
+```
+
