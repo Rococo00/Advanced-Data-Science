@@ -1,0 +1,463 @@
+---
+title: "Le emissioni di CO2 nel mondo"
+author: "Rocco Gregori"
+output:
+  prettydoc::html_pretty:
+    theme: cayman
+    highlight: github
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(cache = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+```
+
+```{r}
+data = read_csv("owid_co2.csv")
+
+dim(data)
+#glimpse(data)
+head(data)
+```
+
+Il dataset ha una riga per ogni coppia *paese–anno*, dal 1750. 
+
+alcune righe non sono paesi ma **aggregati** (continenti, gruppi di reddito, "World") e si riconoscono perché non hanno `iso_code`. Se li sommassi insieme ai paesi, conterei le stesse emissioni più volte. Quindi li tengo in una tibble a parte, e li uso per i confronti.
+
+```{r}
+countries = data |>
+  filter(!is.na(iso_code))
+
+aggregates = data |>
+  filter(is.na(iso_code))
+
+aggregates |>
+  distinct(country)
+```
+
+Qual è l'ultimo anno con il dato `co2`?
+
+```{r}
+ultimo_anno = countries |>
+  filter(!is.na(co2)) |>
+  pull(year) |>
+  max()
+
+ultimo_anno
+```
+
+
+## Emissioni totali del mondo
+
+Per ogni anno sommo le emissioni di tutti i paesi:
+
+```{r}
+totale = countries |>
+  group_by(year) |>
+  summarise(co2_tot = sum(co2, na.rm = TRUE),
+            n_paesi = sum(!is.na(co2)))
+
+totale |>
+  filter(year >= 2010)
+
+```
+
+```{r}
+totale |>
+  filter(year >= 1850) |>
+  ggplot(aes(x = year, y = co2_tot)) +
+  geom_line() +
+  labs(title = "Emissioni totali di CO2 ",
+       x = "Anno", y = "CO2 (milioni di tonnellate)")
+```
+
+
+Voglio confrontare questi dati con quelli della riga 'World', già contenuta nel dataset
+Lo confronto con la mia somma usando un **join** sull'anno:
+
+```{r}
+mondo = aggregates |>
+  filter(country == "World") |>
+  select(year, co2_world = co2)
+
+totale |>
+  inner_join(mondo, join_by(year)) |>
+  mutate(differenza = co2_world - co2_tot) |>
+  filter(year >= 2015)
+```
+
+La differenza esiste perché "World" include anche emissioni che non appartengono a nessun paese, cioè i trasporti internazionali:
+
+```{r}
+aggregates |>
+  filter(country %in% c("International aviation", "International shipping", "Kosovo", "Kuwaiti Oil Fires"),
+         year == ultimo_anno) |>
+  select(country, co2)
+```
+
+
+
+Variazione anno per anno: in quali anni le emissioni mondiali sono calate? 
+
+```{r}
+aggregates |>
+  filter(country == "World", year >= 1950, co2_growth_abs < 0) |>
+  select(year, co2, co2_growth_abs, co2_growth_prct) |>
+  arrange(co2_growth_abs)
+```
+
+I cali più forti coincidono con le crisi: il 2020 (COVID), il 2009 (crisi finanziaria), i primi anni ottanta (crisi petrolifera) e i primi anni novanta (crollo dell'URSS).
+
+## Emissioni per continente
+
+Qui uso gli aggregati
+
+```{r}
+continenti = c("Africa", "Asia", "Europe", "North America", "South America", "Oceania")
+
+aggregates |>
+  filter(country %in% continenti, year >= 1850) |>
+  ggplot(aes(x = year, y = co2, fill = country)) +
+  geom_area() +
+  labs(title = "Emissioni di CO2 per continente", subtitle = "Emissioni aumentano in Asia, mentre in Europa e Nord America sono diminuite",
+       x = "Anno", y = "CO2 (milioni di tonnellate)", fill = "Continente")
+```
+
+```{r}
+emissioni_2025 = aggregates |>
+  filter(country %in% continenti, year == ultimo_anno) |>
+  select(country, co2, share_global_co2) |>
+  arrange(desc(co2))
+
+emissioni_2000 = aggregates |>
+  filter(country %in% continenti, year == 2000) |>
+  select(country, co2, share_global_co2) |>
+  arrange(desc(co2))
+
+emissioni_2025 |>
+  inner_join(emissioni_2000, join_by(country)) |>
+  mutate(differenza_share = share_global_co2.x - share_global_co2.y, differenza=co2.x / co2.y * 100  -100) |>
+  select(continente=country, differenza_percentuale_co2_rispetto_al_2000  = differenza,share_globale_rispetto_al_2000=differenza_share)
+```
+
+Possiamo vedere come rispetto al 2000, l'Asia emette il 153% delle emissioni in più e anche la sua share globale è aumentata del 23,9%
+In Africa e Sud America crescono, ma la loro share globale è piu o meno la stessa.
+
+
+
+## Emissioni medie Pro Capite 
+
+Le emissioni medie per persona sono il totale delle emissioni diviso il totale della popolazione. Per non sbagliare, nella somma della popolazione considero solo i paesi che hanno anche il dato `co2`:
+
+```{r}
+pc_mondo = countries |>
+  filter(!is.na(co2), !is.na(population)) |>
+  group_by(year) |>
+  summarise(co2_tot = sum(co2),
+            pop_tot = sum(population)) |>
+  mutate(co2_pc = co2_tot * 1e6 / pop_tot)
+
+pc_mondo |>
+  filter(year >= 2015)
+```
+
+Confronto con il valore già calcolato nel dataset per "World":
+
+```{r}
+pc_mondo |>
+  inner_join(aggregates |> filter(country == "World") |> select(year, co2_per_capita),
+             join_by(year)) |>
+  filter(year >= 2015)
+```
+
+```{r}
+pc_mondo |>
+  filter(year >= 1850) |>
+  ggplot(aes(x = year, y = co2_pc)) +
+  geom_line() +
+  labs(title = "Emissioni medie di CO2 per persona nel mondo",
+       x = "Anno", y = "CO2 pro capite (tonnellate)")
+```
+
+Le emissioni totali crescono quasi sempre, mentre quelle pro capite sono più o meno ferme dagli anni '70: la crescita delle emissioni totali è dovuta in gran parte alla crescita della popolazione.
+
+
+## Pro capite per continente
+
+```{r}
+aggregates |>
+  filter(country %in% continenti, year >= 1900) |>
+  ggplot(aes(x = year, y = co2_per_capita, colour = country)) +
+  geom_line() +
+  labs(title = "Emissioni di CO2 pro capite per continente",
+       x = "Anno", y = "CO2 pro capite (t)", colour = "Continente")
+```
+
+## Pro capite per gruppo di reddito
+
+```{r}
+redditi = c("High-income countries", "Upper-middle-income countries",
+            "Lower-middle-income countries", "Low-income countries")
+
+aggregates |>
+  filter(country %in% redditi, year == ultimo_anno) |>
+  select(country, population, co2, co2_per_capita) |>
+  arrange(desc(co2_per_capita))
+```
+
+Una persona in un paese ad alto reddito emette molte volte di più di una persona in un paese a basso reddito.
+
+
+## Chi emette di più?
+
+### Oggi
+
+```{r}
+top10_oggi = countries |>
+  filter(year == ultimo_anno, !is.na(co2)) |>
+  arrange(desc(co2)) |>
+  select(country, co2, share_global_co2, co2_per_capita) |>
+  head(10)
+
+top10_oggi
+```
+
+```{r}
+ggplot(top10_oggi, aes(x = reorder(country, co2), y = co2)) +
+  geom_col() +
+  coord_flip() +
+  labs(title = paste("I 10 paesi che emettono più CO2 nel", ultimo_anno),
+       x = NULL, y = "CO2 (milioni di tonnellate)")
+```
+
+Insieme, i primi 10 fanno il 68.8%  del totale mondiale:
+
+```{r}
+sum(top10_oggi$share_global_co2)
+```
+
+###  Nella storia
+
+La CO2 resta in atmosfera per secoli, quindi conta anche quanta ne è stata emessa in passato.
+
+```{r}
+top10_storia = countries |>
+  filter(year == ultimo_anno) |>
+  arrange(desc(cumulative_co2)) |>
+  select(country, cumulative_co2, share_global_cumulative_co2) |>
+  head(10)
+
+top10_storia
+```
+
+Chi è nella top 10 storica ma non in quella di oggi, e viceversa? 
+
+```{r}
+#nella storia ma non oggi
+anti_join(top10_storia, top10_oggi, join_by(country))
+
+#oggi ma non nella storia
+anti_join(top10_oggi, top10_storia, join_by(country))
+```
+
+
+## Chi emette di più per persona?
+
+```{r}
+countries |>
+  filter(year == ultimo_anno, !is.na(co2_per_capita)) |>
+  arrange(desc(co2_per_capita)) |>
+  select(country, population, co2_per_capita) |>
+  head(10)
+```
+
+In cima ci sono soprattutto piccoli paesi produttori di petrolio e gas. Tengo solo i paesi con almeno 10 milioni di abitanti:
+
+```{r}
+countries |>
+  filter(year == ultimo_anno, population >= 10e6, !is.na(co2_per_capita)) |>
+  arrange(desc(co2_per_capita)) |>
+  select(country, population, co2_per_capita) |>
+  head(10)
+```
+
+E chi emette meno?
+
+```{r}
+countries |>
+  filter(year == ultimo_anno, population >= 10e6, !is.na(co2_per_capita)) |>
+  arrange(co2_per_capita) |>
+  select(country, population, co2_per_capita) |>
+  head(10)
+```
+
+Quanti paesi stanno sopra e sotto la media mondiale?
+
+```{r}
+media_mondo = aggregates |>
+  filter(country == "World", year == ultimo_anno) |>
+  pull(co2_per_capita)
+
+media_mondo
+
+countries |>
+  filter(year == ultimo_anno, !is.na(co2_per_capita)) |>
+  mutate(sopra_media = co2_per_capita > media_mondo) |>
+  count(sopra_media)
+```
+
+Distribuzione delle emissioni pro capite tra i paesi:
+
+```{r}
+countries |>
+  filter(year == ultimo_anno, !is.na(co2_per_capita)) |>
+  ggplot(aes(x = co2_per_capita)) +
+  geom_histogram(binwidth = 1) +
+  geom_vline(xintercept = media_mondo, linetype = "dashed", colour = "red") +
+  labs(title = paste("Distribuzione delle emissioni pro capite nel", ultimo_anno),
+       subtitle = "In rosso la media mondiale",
+       x = "CO2 pro capite (t)", y = "Numero di paesi")
+```
+
+Emissioni totali contro emissioni pro capite per i paesi più grandi:
+
+```{r}
+countries |>
+  filter(year == ultimo_anno, population >= 30e6) |>
+  ggplot(aes(x = co2_per_capita, y = co2, size = population)) +
+  geom_point(alpha = 0.5) +
+  geom_text(aes(label = country), size = 3, vjust = -1) +
+  scale_y_log10() +
+  labs(title = "Emissioni totali e pro capite (paesi con più di 30 milioni di abitanti)",
+       x = "CO2 pro capite (t)", y = "CO2 totale (Mt, scala log)", size = "Popolazione")
+```
+
+
+## Andamento nel tempo dei paesi principali
+
+```{r}
+paesi_chiave = c("China", "United States", "India", "Russia", "Japan", "Germany", "Italy")
+
+countries |>
+  filter(country %in% paesi_chiave, year >= 1950) |>
+  ggplot(aes(x = year, y = co2, colour = country)) +
+  geom_line() +
+  labs(title = "Emissioni di CO2 dal 1950",
+       x = "Anno", y = "CO2 (Mt)", colour = "Paese")
+```
+
+```{r}
+countries |>
+  filter(country %in% paesi_chiave, year >= 1950) |>
+  ggplot(aes(x = year, y = co2_per_capita, colour = country)) +
+  geom_line() +
+  labs(title = "Emissioni di CO2 pro capite dal 1950",
+       x = "Anno", y = "CO2 pro capite (t)", colour = "Paese")
+```
+
+La Cina ha superato in emissioni pro capite molti paesi europei, ma resta molto sotto gli Stati Uniti.
+
+In che anno ogni paese ha raggiunto il suo **picco** di emissioni?
+
+```{r}
+countries |>
+  filter(country %in% paesi_chiave, !is.na(co2)) |>
+  group_by(country) |>
+  filter(co2 == max(co2)) |>
+  select(country, anno_picco = year, co2_picco = co2) |>
+  arrange(anno_picco)
+```
+
+
+## Chi ha ridotto di più le emissioni dal 1990?
+
+Per confrontare due anni uso `pivot_wider()`, così ho una colonna per anno:
+
+```{r}
+variazione = countries |>
+  filter(year %in% c(1990, ultimo_anno)) |>
+  select(country, year, co2) |>
+  pivot_wider(names_from = year, values_from = co2, names_prefix = "co2_")
+
+names(variazione) = c("country", "co2_1990", "co2_ultimo")
+
+variazione = variazione |>
+  filter(!is.na(co2_1990), !is.na(co2_ultimo)) |>
+  mutate(diff = co2_ultimo - co2_1990,
+         diff_perc = diff / co2_1990 * 100)
+```
+
+Tra i paesi che nel 1990 emettevano almeno 100 Mt:
+
+```{r}
+# riduzioni più forti
+variazione |>
+  filter(co2_1990 >= 100) |>
+  arrange(diff_perc) |>
+  head(10)
+
+# aumenti più forti
+variazione |>
+  filter(co2_1990 >= 100) |>
+  arrange(desc(diff_perc)) |>
+  head(10)
+
+# Italia
+variazione |>
+  filter(country == "Italy")
+```
+
+Le riduzioni dei paesi dell'ex blocco sovietico sono dovute in gran parte al crollo industriale dopo il 1991, più che a politiche climatiche.
+
+
+## Da quali fonti vengono le emissioni?
+
+Le colonne `coal_co2`, `oil_co2`, `gas_co2`… sono in realtà **valori** di una variabile "fonte", quindi applico il **gathering** con `pivot_longer()`:
+
+```{r}
+fonti = countries |>
+  select(country, year, coal_co2, oil_co2, gas_co2, cement_co2, flaring_co2, other_industry_co2) |>
+  pivot_longer(c(coal_co2, oil_co2, gas_co2, cement_co2, flaring_co2, other_industry_co2),
+               names_to = "fonte", values_to = "co2") |>
+  mutate(fonte = str_remove(fonte, "_co2"))
+
+fonti
+```
+
+Fonti a livello mondiale nel tempo (somma di tutti i paesi):
+
+```{r}
+fonti |>
+  filter(year >= 1850) |>
+  group_by(year, fonte) |>
+  summarise(co2 = sum(co2, na.rm = TRUE)) |>
+  ggplot(aes(x = year, y = co2, fill = fonte)) +
+  geom_area() +
+  labs(title = "Emissioni mondiali di CO2 per fonte",
+       x = "Anno", y = "CO₂ (Mt)", fill = "Fonte")
+```
+
+Mix delle fonti nei paesi principali nell'ultimo anno:
+
+```{r}
+mix = fonti |>
+  filter(country %in% paesi_chiave, year == ultimo_anno, !is.na(co2)) |>
+  group_by(country) |>
+  mutate(perc = co2 / sum(co2) * 100) |>
+  ungroup()
+
+mix |>
+  ggplot(aes(x = country, y = perc, fill = fonte)) +
+  geom_col() +
+  coord_flip() +
+  labs(title = paste("Mix delle fonti di CO2 nel", ultimo_anno),
+       x = NULL, y = "% delle emissioni del paese", fill = "Fonte")
+
+mix |>
+  select(country, fonte, perc) |>
+  mutate(perc = round(perc, 1)) |>
+  pivot_wider(names_from = fonte, values_from = perc) |>
+  arrange(desc(coal))
+```
+
