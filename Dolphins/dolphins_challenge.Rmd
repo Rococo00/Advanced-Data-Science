@@ -1,0 +1,88 @@
+---
+title: "A dolphin social network — data challenge"
+author: "Rocco Gregori"
+output:
+  prettydoc::html_pretty:
+    theme: cayman
+    highlight: github
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(cache = TRUE, fig.align = "center", message = FALSE, warning = FALSE)
+```
+
+Nodes are dolphins (with name and sex), edges are ties between dolphins. The network is an undirected graph built with tidygraph.
+
+```{r}
+library(tidyverse)
+library(igraph)
+library(tidygraph)
+library(corrplot)
+
+nodes <- read_csv("dolphin_nodes.csv")
+edges <- read_csv("dolphin_edges.csv")
+
+dolphin <- tbl_graph(nodes = nodes, edges = edges, directed = FALSE)
+dolphin
+```
+
+## 1. Friends or lovers?
+
+A tie between two dolphins of the same sex is read as **friendship**, a tie between a female and a male as **love**. Only dolphins with known sex are considered.
+
+```{r}
+legami <- dolphin |>
+  activate(nodes) |>
+  filter(sex %in% c("F", "M")) |>
+  activate(edges) |>
+  mutate(homo = (.N()$sex[from] == .N()$sex[to])) |>
+  as_tibble()
+
+# quota di amicizie (stesso sesso) e di amori (sesso diverso)
+mean(legami$homo)
+mean(!legami$homo)
+```
+
+**Answer.** `r round(100 * mean(legami$homo))`% of the ties are between dolphins of the same sex and `r round(100 * mean(!legami$homo))`% between a female and a male. So tied dolphins are **mostly `r ifelse(mean(legami$homo) > 0.5, "friends", "lovers")`**: they tend to spend their time with dolphins of the `r ifelse(mean(legami$homo) > 0.5, "same", "opposite")` sex.
+
+## 2. Centrality: are female dolphins more central?
+
+Four measures are computed for every dolphin:
+
+* **degree**: how many companions a dolphin has;
+* **closeness**: how close a dolphin is to all the others;
+* **betweenness**: how often a dolphin lies on the shortest paths between two others (a "bridge");
+* **PageRank**: a dolphin is important if it is tied to important dolphins.
+
+The average values of females and males are then compared.
+
+```{r}
+cent <- as_tibble(dolphin) |>
+  mutate(degree      = degree(dolphin),
+         closeness   = closeness(dolphin),
+         betweenness = betweenness(dolphin),
+         pagerank    = page_rank(dolphin)$vector)
+
+cent |>
+  filter(sex %in% c("F", "M")) |>
+  group_by(sex) |>
+  summarise(degree      = mean(degree),
+            closeness   = mean(closeness),
+            betweenness = mean(betweenness),
+            pagerank    = mean(pagerank))
+```
+
+**Answer.** For each measure, the sex with the higher average is the more central one. Females have the higher average on: **`r paste(Filter(function(m) mean(cent[[m]][cent$sex == "F"]) > mean(cent[[m]][cent$sex == "M"]), c("degree", "closeness", "betweenness", "pagerank")), collapse = ", ")`**. The differences are small, so neither sex clearly dominates the network: the most central dolphins can be found among both females and males.
+
+## 3. Correlation among the measures
+
+Correlation between the four measures, shown with `corrplot`: values close to 1 mean that two measures rank the dolphins in a similar way.
+
+```{r}
+C <- cor(select(cent, degree, closeness, betweenness, pagerank))
+C
+corrplot(C, method = "number")
+```
+
+**Answer.** All the measures are positively correlated: a dolphin that is central for one measure tends to be central for the others too. Degree and PageRank are almost the same (correlation `r round(C["degree", "pagerank"], 2)`): on an undirected graph PageRank is roughly proportional to degree. Betweenness is the most different measure, because it rewards the dolphins that act as a bridge between groups, even if they do not have many companions.
