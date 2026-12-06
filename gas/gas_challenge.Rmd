@@ -1,0 +1,158 @@
+---
+title: "European natural gas pipeline network — data challenge"
+author: "Rocco Gregori"
+output:
+  prettydoc::html_pretty:
+    theme: cayman
+    highlight: github
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(cache = TRUE, echo = TRUE, eval = TRUE, warning = FALSE, message = FALSE)
+```
+
+```{r}
+library(igraph)
+library(lpSolve)
+
+g <- read_graph("gas.xml", format = "graphml")
+g
+
+# adjacency matrix weighted by gas flow
+A <- as_adjacency_matrix(g, attr = "weight", sparse = FALSE)
+```
+
+Functions from *power.Rmd*:
+
+```{r}
+make_incidence = function(g) {
+  n = vcount(g)
+  m = ecount(g)
+  E = ends(g, E(g), names = FALSE)
+  B = matrix(0, nrow = n, ncol = m)
+  for (i in 1:m) {
+    B[E[i,1], i] = 1
+    B[E[i,2], i] = 1
+  }
+  return(B)
+}
+
+regularify = function(g) {
+  n = vcount(g)
+  m = ecount(g)
+  B = make_incidence(g)
+  obj = rep(0, m + 1)
+  con = cbind(B, rep(-1, n))
+  dir = rep("=", n)
+  rhs = -degree(g)
+  sol = lp("max", obj, con, dir, rhs)
+  if (sol$status == 0) {
+    s = sol$solution
+    return(list(weights = s[1:m] + 1, degree = s[m+1]))
+  }
+  return(NULL)
+}
+
+power = function(A, t) {
+  n = dim(A)[1]
+  x0 = rep(0, n)
+  x1 = rep(1, n)
+  x2 = rep(1, n)
+  diff = 1
+  eps = 1/10^t
+  iter = 0
+  while (diff > eps) {
+    x0 = x1
+    x1 = x2
+    x2 = (1/x2) %*% A
+    diff = sum(abs(x2 - x0))
+    iter = iter + 1
+  }
+  alpha = ((1/x2) %*% A[,1]) / x2[1]
+  x2 = sqrt(alpha) %*% x2
+  return(list(vector = as.vector(x2), iter = iter))
+}
+```
+
+## 1. Katz centrality and power
+
+**Katz**: $\alpha = 0.85 / \rho(A)$, where $\rho(A)$ is the spectral radius of $A$. Katz centrality diverges for $\alpha \geq 1/\rho(A)$, so $\alpha$ is kept slightly below this limit.
+
+```{r}
+r <- max(abs(eigen(A)$values))
+katz <- alpha_centrality(g, alpha = 0.85 / r, exo = 1)
+```
+
+**Power**: power exists only if the graph is regularizable, so this is checked first.
+
+```{r}
+regularify(g)
+```
+
+The graph is not regularizable: some countries have a single pipeline (for example Portugal or Ireland) and form "stars". Power is therefore computed on the diagonal perturbation $A + \epsilon I$, with $\epsilon$ small compared to the minimum weight.
+
+```{r}
+min(E(g)$weight)
+AI <- A + diag(0.01, vcount(g))
+p <- power(AI, 6)
+p$iter
+pow <- p$vector
+```
+
+Comparison between the two measures:
+
+```{r}
+nomi <- V(g)$short_name
+
+plot(rank(katz), rank(pow), xlab = "rank Katz", ylab = "rank power", pch = 19)
+text(rank(katz), rank(pow), nomi, pos = 3, cex = 0.7)
+
+cor(katz, pow, method = "spearman")
+```
+
+## 2. Powerful but not central, central but not powerful
+
+Comparison of the ranking positions (1 = highest) of each country for the two measures.
+
+```{r}
+rk_katz <- rank(-katz)
+rk_pow  <- rank(-pow)
+diff    <- rk_katz - rk_pow
+names(diff) <- V(g)$name
+
+# powerful but not central: much higher for power than for Katz
+sort(diff, decreasing = TRUE)[1:5]
+
+# central but not powerful: much higher for Katz than for power
+sort(diff)[1:5]
+```
+
+A country is **powerful but not central** when it is connected to countries with few alternatives (for example suppliers or countries with a single pipeline), which depend on it. A country is **central but not powerful** when it is connected to important countries with many alternatives, which therefore do not depend on it.
+
+## 3. Visualization
+
+Node size is proportional to power (left) and to Katz centrality (right); edge width is proportional to gas flow.
+
+```{r, fig.width=12, fig.height=6}
+coords <- layout_with_fr(g)
+w <- E(g)$weight
+
+par(mfrow = c(1, 2))
+
+plot(g, layout = coords,
+     vertex.size = 30 * pow / max(pow),
+     vertex.label = nomi, vertex.label.cex = 0.7,
+     vertex.color = "orange",
+     edge.width = 10 * w / max(w),
+     main = "Power")
+
+plot(g, layout = coords,
+     vertex.size = 30 * katz / max(katz),
+     vertex.label = nomi, vertex.label.cex = 0.7,
+     vertex.color = "lightblue",
+     edge.width = 10 * w / max(w),
+     main = "Katz")
+
+par(mfrow = c(1, 1))
+```
