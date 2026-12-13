@@ -1,0 +1,111 @@
+---
+title: "Rete degli attentati di Madrid — data challenge"
+author: "Rocco Gregori"
+output:
+  prettydoc::html_pretty:
+    theme: cayman
+    highlight: github
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(cache = TRUE, echo = TRUE, eval = TRUE, message = FALSE, warning = FALSE, fig.align = "center")
+```
+
+I nodi sono le persone coinvolte negli attentati (o loro parenti), gli archi sono i legami tra di loro, con un peso da 1 a 4. Le persone isolate non hanno legami e vengono tolte, perché su di loro la similarità non si può calcolare.
+
+```{r}
+library(tidyverse)
+library(igraph)
+library(ggraph)
+
+nodes <- read_csv("nodes.csv")
+ties  <- read_csv("ties.csv")
+
+g <- graph_from_data_frame(ties, directed = FALSE, vertices = nodes)
+
+# rimozione dei nodi isolati
+g <- delete_vertices(g, which(degree(g) == 0))
+g
+```
+
+## 1. Terroristi più simili e più diversi
+
+Si usa la funzione `similarity` con la similarità di Pearson: due terroristi sono simili quando hanno più vicini in comune di quanto ci si aspetterebbe per caso (valore vicino a 1) e diversi quando ne hanno meno (valore negativo).
+
+```{r}
+similarity = function(g, type = "cosine", mode = "col" ) {
+  A = as_adjacency_matrix(g, sparse = FALSE)
+  if (mode == "row") {A = t(A)}
+  if (type == "cosine") {
+    euclidean = function(x) {sqrt(x %*% x)}
+    d = apply(A, 2, euclidean)
+    D = diag(1/d)
+    S = D %*% t(A) %*% A %*% D
+  }
+  if (type == "pearson") {
+    S = cor(A)
+  }
+  return(S)
+}
+
+S <- similarity(g, type = "pearson")
+
+# una riga per ogni coppia di terroristi
+pairs <- which(upper.tri(S), arr.ind = TRUE)
+sim <- tibble(terrorista1 = V(g)$name[pairs[, 1]],
+              terrorista2 = V(g)$name[pairs[, 2]],
+              similarita = S[pairs])
+
+# coppie più simili
+sim |> arrange(-similarita) |> head(10)
+
+# coppie più diverse
+sim |> arrange(similarita) |> head(10)
+```
+
+Risposta. Le coppie più simili sono persone con (quasi) gli stessi contatti. Abddenabi Koujma e Anuar Asri Rifaat hanno esattamente gli stessi vicini (similarità 1). Anche il gruppo di Amburgo dell'11 settembre (Mohamed Atta, Ramzi Binalshibh, Abu Musad Alsakaoui, Shakur) è molto simile al suo interno (0.88), come Jamal Zougam e Mohamed Chaoui (0.88). Le coppie più diverse riguardano tutte Jamal Zougam o Mohamed Chaoui, le figure centrali della rete, contro José Emilio Suárez e il gruppo spagnolo legato a lui (Emilio Llamo, Ivan Granados, Raul Gonzales Perez, El Gitanillo): si muovono in parti completamente diverse della rete.
+
+## 2. Le cellule terroristiche
+
+La dissimilarità viene usata come distanza, $d = 1 - \sigma$ (da 0 per persone identiche a 2 per persone opposte), e i terroristi vengono raggruppati con il clustering gerarchico, come in community.Rmd.
+
+```{r, fig.width=12, fig.height=6}
+D <- 1 - S
+h <- hclust(as.dist(D), method = "average")
+plot(h, labels = V(g)$name, cex = 0.6, main = "Dendrogramma", xlab = "", sub = "")
+```
+
+Il metodo di ispezione del dendrogramma di community.Rmd (il salto più grande nelle altezze di fusione) qui non funziona: due terroristi hanno esattamente gli stessi vicini (distanza 0), quindi il salto più grande avviene già nelle prime fusioni e il taglio lascerebbe quasi ogni terrorista da solo. Il numero di cellule viene quindi scelto con la modularità, sempre da community.Rmd: il taglio del dendrogramma con la modularità più alta è la divisione migliore della rete.
+
+```{r}
+# ispezione del dendrogramma: salto più grande nelle altezze di fusione
+plot(h$height, type = "b")
+vcount(g) - which.max(diff(h$height))
+```
+
+```{r}
+# modularità dei tagli da 2 a 10 cellule
+k_values <- 2:10
+mod <- c()
+for (k in k_values) {
+  mod <- c(mod, modularity(g, cutree(h, k)))
+}
+k <- k_values[which.max(mod)]
+k
+
+V(g)$cell <- as.factor(cutree(h, k))
+```
+
+```{r, fig.width=10, fig.height=8}
+set.seed(1)
+ggraph(g, layout = "fr") +
+  geom_edge_link(aes(width = weight), alpha = 0.3) +
+  geom_node_point(aes(color = cell), size = 4) +
+  geom_node_text(aes(label = name), repel = TRUE, size = 2.5) +
+  labs(color = "Cellula", edge_width = "Forza del legame")
+```
+
+Risposta. Si trovano `r k` cellule, mostrate con colori diversi nella rete. La prima è il gruppo operativo locale attorno a Jamal Zougam e Mohamed Chaoui, insieme alle famiglie Ahmidan e Oulad Akcha. La seconda è il gruppo internazionale legato ad Al Qaeda, con il gruppo di Amburgo dell'11 settembre (Mohamed Atta, Ramzi Binalshibh), Imad Eddin Barakat e Amer Azizi. La terza è il gruppo spagnolo attorno a José Emilio Suárez (Emilio Llamo, Ivan Granados, Raul Gonzales Perez, El Gitanillo, Antonio Toro), collegato al resto della rete quasi solo tramite Semaan Gaby Eid. La quarta è un piccolo gruppo periferico (Mamoun Darkazanli, Taysir Alouny, Mohamed Bahaiah, Abdelkarim el Mejjati, Anwar Adnan Ahmad, Abdul Fatal).
+
+Le cellule sono coerenti con la similarità: le coppie più diverse trovate prima (Zougam e Chaoui contro Suárez e il suo gruppo) finiscono in cellule diverse, mentre le coppie più simili finiscono nella stessa cellula.
