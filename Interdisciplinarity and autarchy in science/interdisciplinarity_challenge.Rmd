@@ -1,0 +1,157 @@
+---
+title: "Interdisciplinarity and autarchy in science"
+author: "Rocco Gregori"
+output:
+  prettydoc::html_pretty:
+    theme: cayman
+    highlight: github
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(cache = TRUE, echo = TRUE, eval = TRUE, message = FALSE, warning = FALSE, fig.align = "center")
+```
+
+## Read dataset
+
+The file `flows.txt` has one row of the matrix per line, so the matrix is filled by row (`byrow = TRUE`): entry $(i,j)$ is the number of citations from discipline $i$ to discipline $j$.
+
+```{r}
+library(tidyverse)
+library(igraph)
+library(ggraph)
+
+# discipline names
+disc = scan("disciplines.txt", what = character(0), sep="\n")
+
+# number of disciplines
+ndisc = length(disc)
+
+# size of disciplines (number of papers)
+size_disc = scan("size.txt", what = numeric(0), sep="\n")
+
+# flow matrix: entry in position (i,j) are citations from i to j
+F = matrix(scan("flows.txt", what = numeric(0), sep=","), nrow = ndisc, ncol = ndisc, byrow = TRUE)
+rownames(F) = disc
+colnames(F) = disc
+```
+
+## 1. Most self-citing and most cited disciplines
+
+Self-citation is measured as the share of the citations of a discipline that go to the discipline itself (diagonal divided by row sum), so that large and small disciplines can be compared. Citations received are the column sums without the diagonal, that is citations coming from other disciplines.
+
+```{r}
+self_citation = diag(F) / rowSums(F)
+sort(round(self_citation, 3), decreasing = TRUE)[1:5]
+
+cited = colSums(F) - diag(F)
+sort(cited, decreasing = TRUE)[1:5]
+```
+
+**Answer.** The most self-citing disciplines are Mathematics, Language and Linguistics, Astronomy and Astrophysics, Physics and Materials Science and Clinical Medicine: more than 70% of their citations stay inside the discipline. The most cited disciplines by other fields are Clinical Medicine, Biomedical Sciences, Chemistry and Chemical Engineering, Physics and Materials Science and Basic Life Sciences, which are also among the largest disciplines.
+
+## 2. Normalized flows
+
+The expected flow from $i$ to $j$ is $out_i \cdot in_j / n$. Observed flows $F$ are compared with expected flows $E$ using the two tests.
+
+```{r}
+out_flow = rowSums(F)
+in_flow  = colSums(F)
+n = sum(F)
+
+# expected flows
+E = out_flow %*% t(in_flow) / n
+
+# X-test and G-test
+X = (F - E) / sqrt(E)
+G = F * log(F / E)
+```
+
+A positive value means that discipline $i$ cites discipline $j$ more than expected by chance, a negative value less than expected.
+
+## 3. Normalized flow network
+
+The network uses the X-test. Only flows between different disciplines that are higher than expected are kept, and among them only the strongest 25%. Node size is proportional to the size of the discipline, edge width to the X-test value.
+
+```{r, fig.width=11, fig.height=9}
+W = X
+W[W < 0] = 0
+diag(W) = 0
+
+g_x = graph_from_adjacency_matrix(W, mode = "directed", weighted = TRUE)
+
+# keep the strongest 25% of the flows
+g_x = delete_edges(g_x, which(E(g_x)$weight < quantile(E(g_x)$weight, 0.75)))
+V(g_x)$size = size_disc
+
+set.seed(1)
+ggraph(g_x, layout = "fr", weights = NA) +
+  geom_edge_link(aes(width = weight), alpha = 0.4,
+                 arrow = arrow(length = unit(2, "mm")), end_cap = circle(3, "mm")) +
+  scale_edge_width(range = c(0.3, 2)) +
+  geom_node_point(aes(size = size), color = "steelblue") +
+  geom_node_text(aes(label = str_to_title(name)), repel = TRUE, size = 3) +
+  theme_graph() +
+  theme(legend.position = "none")
+```
+
+**Answer.** The strongest normalized flows link disciplines that are close in content, forming three groups: life and earth sciences (from Earth Sciences to Clinical Medicine), engineering and computer science (Electrical Engineering and Computer Sciences, Mechanical and General Engineering), and social sciences (Economics, Management, Political Science, Sociology, Psychology, Education). Statistical Sciences sits in the middle and connects mathematics, engineering, computer science and economics. Disciplines such as Physics, Chemistry and Astronomy have no strong flow above expectation towards other fields.
+
+## 4. Most interdisciplinary disciplines: Rao quadratic entropy
+
+Functions from *similarity.Rmd*. For each discipline, $p$ is the distribution of its citations (row of $F$ divided by the row sum). The distance between two disciplines is $d = 1 - \sigma$, where $\sigma$ is the Pearson correlation between their citation profiles (citations to other disciplines, without self-citations). A discipline is interdisciplinary when it spreads its citations evenly over distant disciplines.
+
+```{r}
+shannon = function(p) {
+  x = p * log2(p)
+  x = replace(x, is.nan(x), 0)
+  return(-sum(x))
+}
+
+simpson = function(p) {
+  x = 1 - sum(p * p)
+  return(x)
+}
+
+rao = function(p, D) {
+  x = diag(p) %*% D %*% diag(p)
+  return(sum(c(x)))
+}
+
+heterogeneity = function(g, D, mode = "col") {
+  A = as_adjacency_matrix(g, attr = "weight", sparse = FALSE)
+  if (mode == "col") {
+    A = A %*% diag(1/colSums(A))
+    dim = 2
+  } else {
+    A = diag(1/rowSums(A)) %*% A
+    dim = 1
+  }
+  return(list(shannon = apply(A, dim, shannon),
+              simpson = apply(A, dim, simpson),
+              rao = apply(A, dim, rao, D)))
+}
+```
+
+```{r}
+# distance between disciplines
+F0 = F
+diag(F0) = 0
+P0 = F0 / rowSums(F0)
+D = 1 - cor(t(P0))
+
+# citation network (with self-citations as loops)
+g = graph_from_adjacency_matrix(F, mode = "directed", weighted = TRUE)
+
+h = heterogeneity(g, D, mode = "row")
+interdisciplinarity = h$rao
+names(interdisciplinarity) = disc
+
+# most interdisciplinary
+sort(round(interdisciplinarity, 3), decreasing = TRUE)[1:5]
+
+# least interdisciplinary
+sort(round(interdisciplinarity, 3))[1:5]
+```
+
+**Answer.** The most interdisciplinary disciplines are Management and Planning, Statistical Sciences, Social and Behavioral Sciences (Interdisciplinary), Information and Communication Sciences and Basic Medical Sciences: they cite many different and distant fields. The least interdisciplinary are Language and Linguistics, Mathematics, Clinical Medicine, Earth Sciences and Astronomy, which are also among the most self-citing disciplines (autarchy).
